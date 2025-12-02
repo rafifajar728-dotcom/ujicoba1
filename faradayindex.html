@@ -1,0 +1,313 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Simulasi Hukum Faraday</title>
+  <style>
+    :root{--accent:#2563eb;--accent-dark:#1e40af}
+    body{font-family:system-ui,Segoe UI,Roboto,Arial;margin:16px;background:#f6f8fb;color:#0f172a}
+    h1{font-size:20px;margin:0 0 10px}
+    #app{display:flex;gap:12px;align-items:flex-start;flex-wrap:wrap}
+    .panel{background:#fff;border:1px solid #e6edf3;border-radius:10px;padding:12px;box-shadow:0 6px 18px rgba(2,6,23,0.04)}
+    #canvasWrap{min-width:740px}
+    canvas{background:#ffffff;border-radius:8px;border:1px solid #ddd;display:block}
+    .controls{width:320px}
+    .row{margin-bottom:12px}
+    label{display:block;font-size:13px;margin-bottom:6px;color:#0f172a}
+    input[type=range]{width:100%}
+    select, button, input[type=range]{font-family:inherit}
+    button{padding:8px 12px;border-radius:8px;border:0;background:var(--accent);color:#fff;cursor:pointer}
+    button.secondary{background:#f97316}
+    small{color:#475569}
+    .value{font-weight:700;color:#0f172a}
+    #plot{width:740px;height:240px;margin-top:12px}
+    footer{margin-top:8px;font-size:13px;color:#475569}
+    .hint{background:#f1f5f9;border-radius:8px;padding:8px;margin-top:8px;font-size:13px}
+    a.link{color:var(--accent)}
+  </style>
+</head>
+<body>
+  <h1>Simulasi Hukum Faraday — Alat Peraga Interaktif</h1>
+  <div id="app">
+    <div id="canvasWrap" class="panel">
+      <canvas id="world" width="740" height="360"></canvas>
+      <canvas id="plot" width="740" height="240"></canvas>
+      <div class="hint">
+        <strong>Petunjuk singkat:</strong> Drag magnet (mode Manual) untuk demonstrasi langsung. Gunakan tombol <strong>Mulai</strong> untuk animasi otomatis.
+      </div>
+    </div>
+
+    <div class="controls panel">
+      <div class="row">
+        <label>Kecepatan gerak magnet: <span id="speedVal" class="value">1.0</span> (unit relatif)</label>
+        <input id="speed" type="range" min="0" max="3" step="0.01" value="1">
+      </div>
+
+      <div class="row">
+        <label>Jumlah lilitan kumparan N: <span id="nVal" class="value">200</span></label>
+        <input id="n" type="range" min="10" max="2000" step="10" value="200">
+      </div>
+
+      <div class="row">
+        <label>Radius kumparan (px): <span id="rVal" class="value">60</span></label>
+        <input id="r" type="range" min="20" max="120" step="1" value="60">
+      </div>
+
+      <div class="row">
+        <label>Kekuatan magnet (B0 relatif): <span id="bVal" class="value">1.0</span></label>
+        <input id="b" type="range" min="0.1" max="3" step="0.01" value="1.0">
+      </div>
+
+      <div class="row">
+        <label>Mode gerak: <span id="modeVal" class="value">Bolak-balik</span></label>
+        <select id="mode">
+          <option value="osc">Bolak-balik (sin)</option>
+          <option value="pass">Lewat sekali (linear)</option>
+          <option value="manual">Manual (drag magnet)</option>
+        </select>
+      </div>
+
+      <div class="row" style="display:flex;gap:8px">
+        <button id="start">Mulai</button>
+        <button id="reset" class="secondary">Reset</button>
+        <button id="download">Download CSV</button>
+      </div>
+
+      <hr/>
+
+      <div class="row"><small>Nilai saat ini:</small></div>
+      <div class="row"><small>Flux Φ (relatif): <span id="flux" class="value">0.000</span></small></div>
+      <div class="row"><small>EMF ε (relatif): <span id="emf" class="value">0.000</span> (tanda - mengikuti Lenz)</small></div>
+      <div class="row"><small>Waktu: <span id="time" class="value">0.00</span> s</small></div>
+
+      <footer>
+        <strong>Model sederhana:</strong> medan magnet dimodelkan sebagai fungsi Gaussian radially-decaying; flux dihitung secara aproksimasi sebagai B(centro) × area kumparan; EMF dihitung numerik <code>ε = -N dΦ/dt</code>. Cocok untuk demonstrasi konsep (bukan simulasi 3D presisi).
+      </footer>
+    </div>
+  </div>
+
+<script>
+/* Simulasi Faraday — single-file, interaktif, siap untuk GitHub Pages */
+const world = document.getElementById('world');
+const W = world.width, H = world.height;
+const ctx = world.getContext('2d');
+const plot = document.getElementById('plot');
+const pctx = plot.getContext('2d');
+
+/* Controls */
+const speedS = document.getElementById('speed');
+const nS = document.getElementById('n');
+const rS = document.getElementById('r');
+const bS = document.getElementById('b');
+const modeS = document.getElementById('mode');
+const startBtn = document.getElementById('start');
+const resetBtn = document.getElementById('reset');
+const downloadBtn = document.getElementById('download');
+
+const speedVal = document.getElementById('speedVal');
+const nVal = document.getElementById('nVal');
+const rVal = document.getElementById('rVal');
+const bVal = document.getElementById('bVal');
+const modeVal = document.getElementById('modeVal');
+const fluxEl = document.getElementById('flux');
+const emfEl = document.getElementById('emf');
+const timeEl = document.getElementById('time');
+
+let running = false;
+let t = 0;
+let dt = 0.02; // s per frame (logical)
+let data = [];
+
+/* Magnet & coil initial state */
+let magnet = {x: 120, y: H/2, radius:18};
+let coil = {x: W/2+60, y: H/2, radius: parseFloat(rS.value), N: parseInt(nS.value)};
+
+/* B-field model: Gaussian radial profile centered at magnet */
+function BfieldAtPoint(mx, my, px, py, B0, sigma=90){
+  const dx = px - mx; const dy = py - my;
+  const r2 = dx*dx + dy*dy;
+  return B0 * Math.exp(-r2/(2*sigma*sigma));
+}
+
+/* Compute flux (approx): B at coil center * coil area */
+function computeFlux(mag){
+  const Bc = BfieldAtPoint(mag.x, mag.y, coil.x, coil.y, parseFloat(bS.value), 90);
+  const area = Math.PI * (coil.radius*coil.radius);
+  return Bc * area;
+}
+
+let prevFlux = computeFlux(magnet);
+
+/* Simulation step */
+function step(){
+  if(!running) return;
+  t += dt;
+  const speed = parseFloat(speedS.value);
+  const mode = modeS.value;
+  if(mode === 'osc'){
+    // center around mid position; sinusoidal oscillation
+    const center = 120 + 220;
+    magnet.x = center + Math.sin(t*speed) * 220;
+  } else if(mode === 'pass'){
+    // linear pass from left to right, loop
+    magnet.x += speed * 4; // multiplier tuned for nice pace
+    if(magnet.x > W + 60) magnet.x = -60;
+  }
+  // manual mode: position controlled by drag events (no auto move)
+
+  const flux = computeFlux(magnet);
+  const emf = -coil.N * (flux - prevFlux) / dt;
+  prevFlux = flux;
+
+  data.push({t, flux, emf});
+  if(data.length > 4000) data.shift();
+
+  render();
+  requestAnimationFrame(step);
+}
+
+/* Rendering world and plot */
+function render(){
+  ctx.clearRect(0,0,W,H);
+
+  // draw coil (multiple turns)
+  const loops = 12;
+  for(let i=0;i<loops;i++){
+    ctx.beginPath();
+    ctx.arc(coil.x, coil.y, coil.radius - i*4, 0, Math.PI*2);
+    ctx.strokeStyle = 'rgba(30,60,200,0.95)';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+  }
+
+  // coil axis (visual)
+  ctx.beginPath(); ctx.moveTo(coil.x, coil.y-140); ctx.lineTo(coil.x, coil.y+140);
+  ctx.strokeStyle = 'rgba(0,0,0,0.06)'; ctx.stroke();
+
+  // magnet (box + arrow)
+  const mg = magnet;
+  ctx.beginPath(); ctx.rect(mg.x-16, mg.y-16, 32, 32); ctx.fillStyle='rgba(180,30,30,0.95)'; ctx.fill();
+  ctx.beginPath(); ctx.moveTo(mg.x+20, mg.y); ctx.lineTo(mg.x+36, mg.y-8); ctx.lineTo(mg.x+36, mg.y+8); ctx.closePath();
+  ctx.fillStyle='rgba(220,80,80,0.95)'; ctx.fill();
+
+  // B-field rings
+  for(let r=40;r<340;r+=40){
+    const alpha = Math.max(0.02, 0.35 - r/420);
+    ctx.beginPath(); ctx.arc(mg.x, mg.y, r, 0, Math.PI*2);
+    ctx.strokeStyle = 'rgba(30,120,200,'+alpha+')'; ctx.lineWidth=1; ctx.stroke();
+  }
+
+  // annotations
+  ctx.font = '13px Arial'; ctx.fillStyle='#0f172a';
+  ctx.fillText('Magnet', mg.x-26, mg.y-26);
+  ctx.fillText('Kumparan', coil.x-48, coil.y - coil.radius - 12);
+
+  // HUD numbers
+  const flux = computeFlux(magnet);
+  const emf = data.length ? data[data.length-1].emf : 0;
+  fluxEl.textContent = flux.toFixed(3);
+  emfEl.textContent = (data.length ? data[data.length-1].emf : 0).toFixed(3);
+  timeEl.textContent = t.toFixed(2);
+
+  drawPlot();
+}
+
+/* Draw plot: flux (solid) + emf (dashed) */
+function drawPlot(){
+  pctx.clearRect(0,0,plot.width,plot.height);
+  // axes
+  pctx.strokeStyle = '#e6edf3'; pctx.lineWidth = 1;
+  pctx.beginPath(); pctx.moveTo(40,10); pctx.lineTo(40,plot.height-30); pctx.lineTo(plot.width-10,plot.height-30); pctx.stroke();
+
+  const maxPts = 400;
+  const pts = data.slice(-maxPts);
+  if(pts.length < 2) return;
+
+  // ranges
+  const fluxVals = pts.map(p => p.flux);
+  const emfVals = pts.map(p => p.emf);
+  const fmin = Math.min(...fluxVals), fmax = Math.max(...fluxVals);
+  const emin = Math.min(...emfVals), emax = Math.max(...emfVals);
+
+  // draw flux
+  pctx.beginPath();
+  for(let i=0;i<pts.length;i++){
+    const x = 40 + (i/(pts.length-1))*(plot.width-60);
+    const y = 20 + (1 - ( (fmax===fmin)? 0.5 : (pts[i].flux - fmin)/(fmax - fmin) ))*(plot.height-60);
+    if(i===0) pctx.moveTo(x,y); else pctx.lineTo(x,y);
+  }
+  pctx.strokeStyle = 'rgba(30,60,200,0.95)'; pctx.lineWidth = 2; pctx.stroke();
+  pctx.fillStyle = '#123a7a'; pctx.fillText('Flux (rel)', 50, 18);
+
+  // draw emf dashed
+  pctx.beginPath();
+  for(let i=0;i<pts.length;i++){
+    const x = 40 + (i/(pts.length-1))*(plot.width-60);
+    const y = 20 + (1 - ( (emax===emin)? 0.5 : (pts[i].emf - emin)/(emax - emin) ))*(plot.height-60);
+    if(i===0) pctx.moveTo(x,y); else pctx.lineTo(x,y);
+  }
+  pctx.setLineDash([4,4]);
+  pctx.strokeStyle = 'rgba(180,40,40,0.95)'; pctx.lineWidth = 2; pctx.stroke();
+  pctx.setLineDash([]);
+  pctx.fillStyle = '#7a1a1a'; pctx.fillText('EMF (rel, dashed)', 160, 18);
+}
+
+/* Controls binding */
+speedS.oninput = () => { speedVal.textContent = speedS.value; };
+nS.oninput = () => { nVal.textContent = nS.value; coil.N = parseInt(nS.value); };
+rS.oninput = () => { rVal.textContent = rS.value; coil.radius = parseFloat(rS.value); prevFlux = computeFlux(magnet); render(); };
+bS.oninput = () => { bVal.textContent = bS.value; };
+modeS.onchange = () => {
+  const m = modeS.value;
+  modeVal.textContent = (m==='osc'?'Bolak-balik':'Lewat sekali');
+  if(m === 'manual') startBtn.disabled = false;
+};
+
+/* Start / Reset / Download */
+startBtn.onclick = () => {
+  if(!running){ running = true; startBtn.textContent = 'Jeda'; step(); }
+  else { running = false; startBtn.textContent = 'Mulai'; }
+};
+resetBtn.onclick = () => {
+  running = false; startBtn.textContent = 'Mulai'; t = 0; data = []; magnet.x = 120; magnet.y = H/2;
+  coil.radius = parseFloat(rS.value); coil.N = parseInt(nS.value); prevFlux = computeFlux(magnet); render();
+};
+downloadBtn.onclick = () => {
+  if(data.length === 0){ alert('Tidak ada data. Jalankan simulasi terlebih dahulu.'); return; }
+  let csv = 't,flux,emf\n';
+  data.forEach(d => { csv += `${d.t.toFixed(4)},${d.flux.toExponential(6)},${d.emf.toExponential(6)}\n`; });
+  const blob = new Blob([csv], {type:'text/csv'}); const url = URL.createObjectURL(blob);
+  const a = document.createElement('a'); a.href = url; a.download = 'faraday_simulation.csv'; a.click(); URL.revokeObjectURL(url);
+};
+
+/* Dragging magnet for manual mode */
+let dragging = false;
+world.addEventListener('pointerdown', (e) => {
+  const rect = world.getBoundingClientRect();
+  const mx = e.clientX - rect.left, my = e.clientY - rect.top;
+  const dx = mx - magnet.x, dy = my - magnet.y;
+  if(Math.hypot(dx,dy) < 30){
+    dragging = true;
+  }
+});
+world.addEventListener('pointerup', () => { dragging = false; });
+world.addEventListener('pointermove', (e) => {
+  if(!dragging) return;
+  const rect = world.getBoundingClientRect();
+  const mx = e.clientX - rect.left, my = e.clientY - rect.top;
+  magnet.x = Math.max(20, Math.min(W-20, mx));
+  magnet.y = Math.max(20, Math.min(H-20, my));
+  prevFlux = computeFlux(magnet);
+  render();
+});
+
+/* Initialize */
+coil.radius = parseFloat(rS.value);
+coil.N = parseInt(nS.value);
+prevFlux = computeFlux(magnet);
+render();
+
+</script>
+</body>
+</html>
